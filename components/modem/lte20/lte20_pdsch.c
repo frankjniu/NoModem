@@ -194,10 +194,12 @@ int lte20_pdsch(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 	const struct l20_control_state *cs = &l20_cs;
 	const int cfi = control->cfi, K = grant->tbs + 24;
 	srsran_cbsegm_t seg;
+	const uint32_t *const prb1 = (grant->prb1[0] | grant->prb1[1] | grant->prb1[2] | grant->prb1[3]) ?
+				     grant->prb1 : grant->prb;
 	int lo = grant->rb_start, hi = lo;
 
 	for (int p = lo; p < L20_NPRB; p++) {
-		if (grant->prb[p / 32] & (1U << (p % 32))) hi = p + 1;
+		if ((grant->prb[p / 32] | prb1[p / 32]) & (1U << (p % 32))) hi = p + 1;
 	}
 	if (!cs->valid || cs->start != start || cs->sf != sf || cfi < 1 || cfi > 3 || hi <= lo || grant->tbs == 0U) {
 		return -EINVAL;
@@ -290,13 +292,19 @@ int lte20_pdsch(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 	const cf w = diversity ? 0 : weight[grant->precoding - 1U];
 	float power = 0;
 
+	const cf rot_crs0 = 1.0f;
+	const cf rot_crs4 = cexpf(-I * SYMBOL_TURN(4));
+	const cf rot_crs7 = cexpf(-I * SYMBOL_TURN(7));
+	const cf rot_crs11 = cexpf(-I * SYMBOL_TURN(11));
+
 	for (int port = 0; port < 2; port++) {
 		for (int g = 0; g < np; g++) {
 			const int k = kp0 + 3 * g, la = (k - first0[port]) % 6 == 0 ? 0 : 4;
 			int16_t *a = PIL(0, port, g);
 			const int16_t *b = PIL(1, port, g);
-			const cf v = (((float)a[0] + (float)a[1] * I) * cexpf(-I * SYMBOL_TURN(la)) +
-				      ((float)b[0] + (float)b[1] * I) * cexpf(-I * SYMBOL_TURN(la + 7))) * 0.5f;
+			const cf va = ((float)a[0] + (float)a[1] * I) * (la == 0 ? rot_crs0 : rot_crs4);
+			const cf vb = ((float)b[0] + (float)b[1] * I) * (la == 0 ? rot_crs7 : rot_crs11);
+			const cf v = (va + vb) * 0.5f;
 
 			a[0] = (int16_t)crealf(v);
 			a[1] = (int16_t)cimagf(v);
@@ -364,9 +372,10 @@ int lte20_pdsch(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 
 	for (int l = cfi; l < 14; l++) {
 		const bool crs = has_crs(l), reserved = centre_reserved(sf, l);
+		const uint32_t *const pm = l < 7 ? grant->prb : prb1;
 
 		for (int p = lo; p < hi; p++) {
-			if (grant->prb[p / 32] & (1U << (p % 32))) {
+			if (pm[p / 32] & (1U << (p % 32))) {
 				const unsigned mask = lte20_pdsch_re_mask(L20_NSC, p, reserved, crs, vs3);
 
 				e_bits += qm * __builtin_popcount(mask);
@@ -408,9 +417,10 @@ int lte20_pdsch(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 			goto done;
 		}
 		/* 16QAM/64QAM: the first data symbol is read twice, first for the constellation's unit. */
+		const uint32_t *const pm = l < 7 ? grant->prb : prb1;
 		for (int pass = qm > 2 && l == cfi ? 0 : 1; pass < 2; pass++) {
 			for (int p = lo; p < hi; p++) {
-				if (!(grant->prb[p / 32] & (1U << (p % 32)))) {
+				if (!(pm[p / 32] & (1U << (p % 32)))) {
 					continue;
 				}
 				const unsigned mask = lte20_pdsch_re_mask(L20_NSC, p, reserved, crs, vs3);

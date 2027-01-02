@@ -220,8 +220,19 @@ static int rx_block(struct lte20_cell *cell, uint32_t sf_abs, uint16_t rnti, uin
 	ret = lte20_control(&span, start, sf_abs % 10U, &req, control);
 	if (ret != 0) return ret;
 	if (!control->dl_found) return -ENOMSG;
-	if (control->sib1_1c) control->dl.rv = (uint8_t)sib1_1c_rv(cell->sfn0 + sf_abs / 10U);
-	return lte20_pdsch(&span, start, sf_abs % 10U, control, &control->dl, out, cap);
+	const unsigned sfn = (cell->sfn0 + sf_abs / 10U) % 1024U;
+	const bool si_1c = rnti == 0xffffU && control->dl.format_1c;
+	const bool is_sib1 = (sf_abs % 10U == 5U) && ((sfn & 1U) == 0U);
+	if (si_1c && is_sib1) control->dl.rv = (uint8_t)sib1_1c_rv(sfn);
+	ret = lte20_pdsch(&span, start, sf_abs % 10U, control, &control->dl, out, cap);
+	if (si_1c && !is_sib1 && ret == -EBADMSG) {
+		static const uint8_t si_rvs[3] = {2U, 3U, 1U};
+		for (unsigned r = 0U; r < 3U && ret == -EBADMSG; r++) {
+			control->dl.rv = si_rvs[r];
+			ret = lte20_pdsch(&span, start, sf_abs % 10U, control, &control->dl, out, cap);
+		}
+	}
+	return ret;
 }
 
 int lte20_rx_block(struct lte20_cell *cell, uint32_t sf_abs, uint16_t rnti, uint8_t *out, size_t cap,

@@ -389,11 +389,15 @@ static bool prb_done(struct lte20_dl_grant *g)
 {
 	unsigned n = 0;
 
+	if ((g->prb1[0] | g->prb1[1] | g->prb1[2] | g->prb1[3]) == 0U) {
+		memcpy(g->prb1, g->prb, sizeof(g->prb));
+	}
+	g->rb_start = (uint8_t)L20_NPRB;
 	for (unsigned p = (unsigned)L20_NPRB; p-- > 0;) {
-		if (g->prb[p / 32U] & (1U << (p % 32U))) {
+		if ((g->prb[p / 32U] | g->prb1[p / 32U]) & (1U << (p % 32U))) {
 			g->rb_start = (uint8_t)p;
-			n++;
 		}
+		if (g->prb[p / 32U] & (1U << (p % 32U))) n++;
 	}
 	g->nprb = (uint8_t)n;
 	return n > 0;
@@ -428,20 +432,27 @@ static bool parse_1a(const uint8_t *b, uint16_t rnti, struct lte20_dl_grant *g)
 {
 	uint32_t start, len;
 	const int t = l20_tdd ? 1 : 0, r = L20_RIV_BITS + t;
+	const bool common = common_rnti(rnti);
 
-	if (b[0] != 1U || b[1] != 0U) {
-		return false; /* format 0, or distributed */
-	}
+	if (b[0] != 1U) return false; /* format 0 */
 	memset(g, 0, sizeof(*g));
-	if (riv_to_rb(field(b + 2, L20_RIV_BITS), (uint32_t)L20_NPRB, &start, &len)) return false;
-	for (unsigned p = start; p < start + len; p++) prb_set(g, p);
-	(void)prb_done(g);
+	if (b[1] == 0U) {
+		if (riv_to_rb(field(b + 2, L20_RIV_BITS), (uint32_t)L20_NPRB, &start, &len)) return false;
+		for (unsigned p = start; p < start + len; p++) prb_set(g, p);
+		(void)prb_done(g);
+		g->ndi = b[10 + r];
+	} else {
+		if (!lte20_dci1a_dvrb((unsigned)L20_NPRB, l20_tdd, common, (unsigned)L20_RIV_BITS,
+				      b, g->prb, g->prb1, &g->ndi) ||
+		    !prb_done(g)) {
+			return false;
+		}
+	}
 	g->rnti = rnti;
 	g->mcs = (uint8_t)field(b + 2 + L20_RIV_BITS, 5);
 	g->harq = (uint8_t)field(b + 7 + L20_RIV_BITS, 3 + t);
-	g->ndi = b[10 + r];
 	g->rv = (uint8_t)field(b + 11 + r, 2);
-	if (common_rnti(rnti)) {
+	if (common) {
 		/* QPSK; TBS column 2 or 3 by the TPC field's last bit; I_TBS is the MCS. */
 		const int tbs = g->mcs <= 26U ? srsran_ra_tbs_from_idx(g->mcs, b[14 + r] ? 3 : 2) : -1;
 
@@ -643,14 +654,15 @@ int lte20_control(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 		s->scale = p > 0.0f ? 64.0f / p : 1.0f;
 		s->floor = 6.0f; /* a full-power bit is about 24 */
 	}
+	const bool common_only = common_rnti(req->rnti);
+	const int dci1c_bits = (int)lte20_dci1c_len((unsigned)L20_NPRB);
 	rate_order(dci_bits + 16, s->order[0]);
-	rate_order(dci2_bits + 16, s->order[1]);
+	rate_order((common_only ? dci1c_bits : dci2_bits) + 16, s->order[1]);
 	if (have2) l20_job_wait();
 
 	/* Candidates: common space, then the C-RNTI UE space (36.213 9.1.1). */
 	struct { uint8_t cce, level; bool ue; } list[6 + 22] = {0};
 	int n = 0;
-	const bool common_only = common_rnti(req->rnti);
 	const bool want_dl = (req->want & LTE20_WANT_DL) != 0U, want_ul = (req->want & LTE20_WANT_UL) != 0U;
 
 	/* LTE20_WANT_FAST: UE space first, widest first (a wide DCI's start also decodes as a narrower one). */
@@ -713,6 +725,18 @@ int lte20_control(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 				out->ul_found = true;
 			}
 		}
+		if (common_only && want_dl && !out->dl_found && dci1c_bits != 0 &&
+		    decode(s, list[i].cce, list[i].level, dci1c_bits, bits, &rnti, l20.trace) &&
+		    rnti == req->rnti) {
+			struct lte20_dl_grant g = {.rnti = rnti, .format_1c = true, .modulation = 2};
+
+			if (lte20_dci1c_map((unsigned)L20_NPRB, field(bits, dci1c_bits), g.prb, g.prb1,
+					    &g.mcs, &g.tbs) && prb_done(&g)) {
+				out->dl = g;
+				out->sib1_1c = (rnti == 0xffffU && !l20_tdd && sf == 5U);
+				out->dl_found = true;
+			}
+		}
 		if (two && job.trace == NULL && !out->dl_found &&
 		    decode(s, list[i].cce, list[i].level, dci2_bits, bits, &rnti, l20.trace)) {
 			if (rnti == req->rnti && parse_2(bits, rnti, &out->dl)) {
@@ -721,31 +745,6 @@ int lte20_control(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 		}
 	}
 	dci2_take(&job, req, out);
-#if CONFIG_LTE_PHY_ANY_CELL
-	/* The scanner knows this is SIB1. Keep the 1A path first. For 1C,
-	 * reuse the inactive format 2 ordering table after the worker joins.
-	 * 36.212 5.3.3.1.4: gap, RIV (8 or 9 bits) and 5-bit TBS index. */
-	if (!out->dl_found && req->rnti == 0xffffU && !l20_tdd && sf == 5U &&
-	    (req->want & LTE20_WANT_SIB1_1C) && want_dl) {
-		const int width = (int)sib1_1c_width(L20_NPRB);
-		if (width != 0) rate_order(width + 16, s->order[1]);
-		for (int i = 0; width != 0 && i < n; i++) {
-			uint8_t bits[dci_max];
-			uint16_t mask;
-			const int first = list[i].cce, level = list[i].level;
-
-			if (!powered(s, first, level) || !decode(s, first, level, width, bits, &mask, l20.trace) ||
-			    mask != 0xffffU) continue;
-			struct lte20_dl_grant g = {.rnti = mask, .modulation = 2};
-
-			if (!sib1_1c_map(L20_NPRB, field(bits, width), g.prb, &g.tbs) || !prb_done(&g)) continue;
-			out->dl = g;
-			out->sib1_1c = true;
-			out->dl_found = true;
-			break;
-		}
-	}
-#endif
 	pusch_arena_rewind(mark);
 	return 0;
 }

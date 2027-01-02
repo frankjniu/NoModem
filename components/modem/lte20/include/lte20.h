@@ -82,7 +82,9 @@ struct lte20_dl_grant {
 	uint8_t precoding;        /* DCI 2 precoding information: 0 transmit diversity, 1..4 one layer (1, 1), (1, -1),
 				   * (1, j), (1, -j); DCI 1A: 0 */
 	bool unsupported;         /* DCI 2 with two transport blocks or a precoding from the UE's report */
-	uint32_t prb[4];          /* the allocation: bit (p % 32) of prb[p / 32] */
+	bool format_1c;           /* DCI format 1C (distributed VRB, TBS from 36.213 table 7.1.7.2.3-1) */
+	uint32_t prb[4];          /* slot 0 allocation (or both slots): bit (p % 32) of prb[p / 32] */
+	uint32_t prb1[4];         /* slot 1 allocation when distributed; 0 means same as prb */
 };
 
 struct lte20_ul_grant {
