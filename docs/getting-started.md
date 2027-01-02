@@ -35,7 +35,7 @@ gives you.
 | `scan <band>` | The full reachable range of one band, e.g. `scan 4` (2110–2155 MHz) or `scan 41` (TDD, 2496–2690 MHz). On shared frequencies a cell may be labelled with another band until SIB1 identifies it. |
 | `scan <from> <to>` | A range in MHz, e.g. `scan 2110 2170` |
 | `nr` / `nr <band>` / `nr <MHz>` | 5G NR cells (n1, n3 above 1840 MHz, n7, n25, n30, n34, n38-n41, n66, n70): SSB frequency, PCI, signal and the MIB. Faster after an LTE `scan` has stored the crystal. |
-| `nr <MHz> sib1` | On boards with PSRAM, also try the shared receive-only downlink path (15 kHz SCS, single-symbol 48-PRB CORESET0 index 6 or 7, including symbol-2 SearchSpace0 index 11). Reports the SIB1 checksum, the operator (`PLMN`) when parsed, and whether the phone parser supports the remaining fields. |
+| `nr <MHz> sib1` | On boards with PSRAM, also try the shared receive-only downlink path (15 kHz SCS, single-symbol 48-PRB CORESET0 index 6 or 7, SearchSpace0 index 0 to 9 and 11). Reports the SIB1 checksum, the operator (`PLMN`) when parsed, and whether the phone parser supports the remaining fields. |
 | `lock <MHz> [PCI]` | Signal meter for the strongest cell there (or that PCI), a line about every second; any key stops |
 | `xtal` / `xtal set <ppb>` / `xtal clear` | Show / store by hand (a value you measured, e.g. with `ppb` below and `lock`) / forget the crystal correction |
 | `selftest` | Made-up cells through the detector: should end with `0 wrong` and `0 phantoms` |

@@ -108,6 +108,13 @@ int main(int n, char **v)
 	s2.ss0 = 11;
 	if (nr_camp_ssb(&s2) || s2.sib1_symbol != 2 || nr_camp_sib1(&s2, sib1, bytes) == 0)
 		return printf("SS0 11 was not refused by nr_camp_sib1()\n"), 1;
+	/* 38.213 table 13-11 for 15 kHz: the slot of SSB 0 and 3, -1: not read. */
+	static const int8_t slots[16][2] = {{0, 3}, {0, 1}, {2, 5}, {2, 3}, {5, 8}, {5, 6}, {7, 10}, {7, 8}, {0, 6}, {5, 11}, {-1, -1}, {0, 3}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}};
+	for (int k = 0; k < 32; k++) {
+		s2 = c, s2.ss0 = k / 2, s2.ssb = k % 2 * 3;
+		if ((nr_camp_ssb(&s2) ? -1 : s2.sib1_slot) != slots[k / 2][k % 2]) return printf("SS0 %d: SIB1 in the wrong slot\n", k / 2), 1;
+		if (k / 2 > 7 && nr_camp_sib1(&s2, sib1, bytes) == 0) return printf("SS0 %d was not refused by nr_camp_sib1()\n", k / 2), 1;
+	}
 	for (int t = 0; t < rounds; t++) {
 		if (air_slot(NR_SI, 0, c.sib1_slot, 0xffff, 1, sib1, bytes, air) < 0) return printf("no SIB1\n"), 1;
 		if (listen(&c, c.sib1_slot, 0xffff, NR_SI, &r, out, 576) && !memcmp(out, sib1, (size_t)bytes) && !nr_camp_sib1(&c, out, r.d.tbs / 8)) good[0]++;
