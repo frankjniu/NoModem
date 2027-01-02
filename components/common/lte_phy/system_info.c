@@ -63,6 +63,46 @@ int esp_sdr_sib1_parse(const uint8_t *sib1, int size, struct esp_sdr_sib1_cell *
 	return 0;
 }
 
+static unsigned uper_read_small(struct rrc_bits *in)
+{
+	if (!rrc_read(in, 1)) return rrc_read(in, 6);
+	in->truncated = true;
+	return 0;
+}
+
+static size_t uper_read_length(struct rrc_bits *in)
+{
+	size_t length = rrc_read(in, 8);
+	if (length & 0x80U) {
+		if (length & 0x40U) {
+			in->truncated = true;
+			return 0;
+		}
+		length = ((length & 0x3fU) << 8) | rrc_read(in, 8);
+	}
+	return length;
+}
+
+static void uper_skip_bits(struct rrc_bits *in, size_t count)
+{
+	if (count > in->bits - in->pos) {
+		in->truncated = true;
+		in->pos = in->bits;
+	} else {
+		in->pos += count;
+	}
+}
+
+static void uper_skip_extensions(struct rrc_bits *in)
+{
+	const unsigned count = uper_read_small(in) + 1U;
+	unsigned present = 0U;
+	for (unsigned i = 0; i < count && !in->truncated; i++) present += rrc_read(in, 1);
+	for (unsigned i = 0; i < present && !in->truncated; i++) {
+		uper_skip_bits(in, 8U * uper_read_length(in));
+	}
+}
+
 int esp_sdr_sib2_parse(const uint8_t *si, size_t size, struct esp_sdr_sib2_rach *out)
 {
 	if (!si || !out || size == 0 || size > SIZE_MAX / 8) return -EINVAL;
@@ -79,20 +119,22 @@ int esp_sdr_sib2_parse(const uint8_t *si, size_t size, struct esp_sdr_sib2_rach 
 		if (barring & 1) rrc_read(&in, 12);
 	}
 	const bool extended = rrc_read(&in, 1); /* RadioResourceConfigCommonSIB. */
-	if (rrc_read(&in, 1)) return -ENOTSUP; /* RACH-ConfigCommon extensions. */
+	const bool rach_ext = rrc_read(&in, 1) != 0U; /* RACH-ConfigCommon extensions. */
 	bool group_a = rrc_read(&in, 1);
 	unsigned preambles = 4 * (rrc_read(&in, 4) + 1);
 	struct esp_sdr_sib2_rach rach = {.group_a_preambles = preambles};
 	if (group_a) {
-		if (rrc_read(&in, 1)) return -ENOTSUP;
+		const bool group_a_ext = rrc_read(&in, 1) != 0U;
 		rach.group_a_preambles = 4 * (rrc_read(&in, 4) + 1);
 		rrc_read(&in, 5); /* messageSizeGroupA and messagePowerOffsetGroupB. */
+		if (group_a_ext) uper_skip_extensions(&in);
 	}
 	rrc_read(&in, 10); /* Power ramping parameters, preambleTransMax. */
 	const unsigned window = rrc_read(&in, 3);
 	rach.rar_window = window < 7 ? window + 2 : 10; /* ra-ResponseWindowSize: 2..8, 10 subframes. */
 	rach.contention_timer = 8 * (rrc_read(&in, 3) + 1);
 	rach.max_msg3_tx = rrc_read(&in, 3) + 1;
+	if (rach_ext) uper_skip_extensions(&in);
 	rrc_read(&in, 2); /* BCCH modification period. */
 	rach.paging_cycle = (uint16_t)(32U << rrc_read(&in, 2));
 	rach.paging_nb = (uint16_t)(128U >> rrc_read(&in, 3));
@@ -121,8 +163,11 @@ int esp_sdr_sib2_parse(const uint8_t *si, size_t size, struct esp_sdr_sib2_rach 
 	    rach.prach_rb > 94 || rach.pucch_delta_shift > 3 || rach.pucch_cqi_prbs > 98) {
 		return -EBADMSG;
 	}
-	if ((fields & 1) && !extended) {
-		rrc_read(&in, 19); /* ue-TimersAndConstants */
+	if (extended) uper_skip_extensions(&in);
+	if ((fields & 1) && !in.truncated) {
+		const bool timers_ext = rrc_read(&in, 1) != 0U;
+		rrc_read(&in, 18); /* ue-TimersAndConstants */
+		if (timers_ext) uper_skip_extensions(&in);
 		const unsigned freq = rrc_read(&in, 2); /* ul-CarrierFreq, ul-Bandwidth, additionalSpectrumEmission */
 		rrc_read(&in, (freq & 2 ? 16 : 0) + (freq & 1 ? 3 : 0) + 5);
 		/* mbsfn-SubframeConfigList: one entry for every frame, a bit for each of subframes 1 2 3 6 7 8. */

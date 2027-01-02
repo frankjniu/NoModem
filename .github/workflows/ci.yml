@@ -73,6 +73,8 @@ jobs:
           "$RUNNER_TEMP/cell_regs"
       - name: "lte_phy: four-port PBCH retry"
         run: sh components/common/lte_phy/tests/pbch.sh -fsanitize=address,undefined -fno-sanitize-recover=all
+      - name: "lte_phy: SIB2 UPER extensions (esp_sdr_sib2_parse)"
+        run: sh components/common/lte_phy/tests/sib2.sh -fsanitize=address,undefined -fno-sanitize-recover=all
       - name: "cell_scan: 15/20 MHz SIB1 format 1C allocation and redundancy version"
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Icomponents/modem/lte20 apps/cell_scan/tests/test_sib1_1c.c -o "$RUNNER_TEMP/sib1_1c"
