@@ -1559,6 +1559,13 @@ static int access20(uint8_t *block, size_t cap, bool here)
 		ret = si_read(24);
 		if (ret == -ENOMSG) lte_note(lte_ue_get(), LTE_NOTE_SI_SIB1);
 	}
+	/* Calibrate the control capture timing offset before RACH whenever cal_known[0] is false (including here == true after losing the cell at rest). */
+	for (unsigned k = 0; ret == 0 && k < 8U && !cell.cal_known[0]; k++) {
+		struct esp_sdr_rx_span span;
+		int start;
+		(void)lte20_rx_capture(&cell, sf_after(400), LTE20_CTRL_SAMPLES, &span, &start);
+	}
+	if (ret == 0 && !cell.cal_known[0]) ret = -ENOLCK;
 	/* PRACH configurations 0-15 (format 0): the preamble for SIB2's root and zone, made once per change (flash
 	 * write, -EAGAIN: the next attempt uses it). */
 	if (ret == 0) ret = lte20_sib2.prach_index < 16U ? 0 : -ENOTSUP;
@@ -1675,15 +1682,7 @@ int ue20_sign_in(struct lte_ue *ue, int32_t khz, unsigned pci)
 		a.heard = a.there = a.msg4_sf;
 		a.home = (uint8_t)((a.msg4_sf + 5U) % 8U); /* a guess: Msg4 + 5; MCS 0 (last_mcs) as nearly all grants */
 	}
-	if (ret == 0) {
-		/* The control captures' timing offset is learned on longer captures, before any frame is staged. */
-		struct esp_sdr_rx_span span;
-		int start;
-		for (unsigned k = 0; k < 8U && !cell.cal_known[0]; k++) {
-			(void)lte20_rx_capture(&cell, sf_after(400), LTE20_CTRL_SAMPLES, &span, &start);
-		}
-		ret = cell.cal_known[0] ? 0 : -ENOLCK;
-	}
+	if (ret == 0 && !cell.cal_known[0]) ret = -ENOLCK;
 	if (ret == 0) session(dl);
 	msg3_real_stage_cancel();
 	(void)esp_sdr_tx_set_gain(0);
